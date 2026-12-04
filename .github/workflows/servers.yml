@@ -1,0 +1,144 @@
+# Builds, verifies, signs and publishes the server list every 3 hours.
+# Logs and the report contain counts only: never hosts, addresses, ids or links.
+name: servers
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: servers
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      APP_REPO: shibabala8-cmyk/raxvon-vpn
+      XRAY_VERSION: v26.11.9
+      XRAY_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+      STAGE_B_MINUTES: "40"
+    steps:
+      - name: Check out list repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: list
+          persist-credentials: false
+
+      - name: Check out app repo (read-only deploy key)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.APP_REPO }}
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          path: app
+          persist-credentials: false
+
+      - name: Public key must match the app's copy
+        run: cmp list/list-signing-key.pub.pem app/app/src/main/assets/list-signing-key.pub.pem
+
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Test and build the aggregator
+        working-directory: app
+        run: ./gradlew :tools:aggregator:test :tools:aggregator:installDist --console=plain -q
+
+      - name: Download pinned Xray and check SHA-256
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xray.zip" \
+            "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip"
+          echo "${XRAY_SHA256}  $RUNNER_TEMP/xray.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/xray"
+          unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
+          chmod +x "$RUNNER_TEMP/xray/xray"
+
+      - name: Run the aggregator
+        working-directory: app
+        env:
+          LIST_SIGNING_KEY: ${{ secrets.LIST_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$LIST_SIGNING_KEY" || { echo "::error::LIST_SIGNING_KEY secret is missing"; exit 1; }
+          umask 077
+          printf '%s\n' "$LIST_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
+          jq --argjson m "$STAGE_B_MINUTES" '.stageBBudgetMinutes = $m' aggregator/config.json > "$RUNNER_TEMP/config.json"
+          if [ -f ../list/history.json ]; then cp ../list/history.json "$RUNNER_TEMP/history.json"; fi
+          tools/aggregator/build/install/aggregator/bin/aggregator run \
+            --key "$RUNNER_TEMP/key.pem" \
+            --pub ../list/list-signing-key.pub.pem \
+            --xray "$RUNNER_TEMP/xray/xray" \
+            --sources aggregator/sources.json \
+            --config "$RUNNER_TEMP/config.json" \
+            --history "$RUNNER_TEMP/history.json" \
+            --out "$RUNNER_TEMP/out"
+          cat "$RUNNER_TEMP/out/report.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key.pem"
+
+      - name: Verify signature, serial and content
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          app/tools/aggregator/build/install/aggregator/bin/aggregator verify \
+            --pub list/list-signing-key.pub.pem --file "$OUT/servers.json" --sig "$OUT/servers.json.sig"
+          test "$(jq -r '.version' "$OUT/servers.json")" = "2"
+          new=$(jq -r '.serial' "$OUT/servers.json")
+          old=0
+          if [ -f list/servers.json ]; then old=$(jq -r '.serial' list/servers.json); fi
+          if [ "$new" -le "$old" ]; then echo "::error::serial $new is not newer than the published $old"; exit 1; fi
+          total=$(jq '[.locations[] | select(.type == "country") | .servers | length] | add' "$OUT/servers.json")
+          if [ "$total" -lt 1 ]; then echo "::error::no verified servers; keeping the published list"; exit 1; fi
+          echo "serial $old -> $new, $total servers"
+
+      - name: Commit to the list repo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/out/servers.json" "$RUNNER_TEMP/out/servers.json.sig" "$RUNNER_TEMP/history.json" list/
+          cd list
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add servers.json servers.json.sig history.json
+          git commit -q -m "servers: serial $(jq -r '.serial' servers.json)"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+
+      - name: Purge jsDelivr
+        run: |
+          set -euo pipefail
+          for f in servers.json servers.json.sig; do
+            curl -fsS --retry 3 -o /dev/null "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f"
+          done
+
+      - name: Mirrors serve identical bytes
+        run: |
+          set -uo pipefail
+          owner="${GITHUB_REPOSITORY%%/*}"; repo="${GITHUB_REPOSITORY#*/}"
+          want_json=$(sha256sum list/servers.json | cut -d' ' -f1)
+          want_sig=$(sha256sum list/servers.json.sig | cut -d' ' -f1)
+          bases="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main
+          https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main
+          https://${owner}.github.io/${repo}"
+          for i in $(seq 1 20); do
+            bad=0
+            for b in $bases; do
+              j=$(curl -fsSL "$b/servers.json?t=$i" | sha256sum | cut -d' ' -f1)
+              s=$(curl -fsSL "$b/servers.json.sig?t=$i" | sha256sum | cut -d' ' -f1)
+              if [ "$j" != "$want_json" ] || [ "$s" != "$want_sig" ]; then bad=$((bad + 1)); fi
+            done
+            if [ "$bad" -eq 0 ]; then echo "all 3 mirrors match"; exit 0; fi
+            echo "try $i: $bad mirror(s) not updated yet"
+            sleep 30
+          done
+          echo "::error::mirrors still differ after 10 minutes"
+          exit 1

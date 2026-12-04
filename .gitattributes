@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# signed bytes: never touched by git
+servers.json -text
+servers.json.sig -text
