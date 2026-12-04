@@ -122,7 +122,7 @@ jobs:
 
       - name: Mirrors serve identical bytes
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # Actions runs bash -e: a 404 while Pages deploys must retry, not abort
           owner="${GITHUB_REPOSITORY%%/*}"; repo="${GITHUB_REPOSITORY#*/}"
           want_json=$(sha256sum list/servers.json | cut -d' ' -f1)
           want_sig=$(sha256sum list/servers.json.sig | cut -d' ' -f1)
