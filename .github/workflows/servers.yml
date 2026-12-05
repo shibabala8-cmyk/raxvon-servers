@@ -1,10 +1,10 @@
-# Builds, verifies, signs and publishes the server list every 3 hours.
+# Builds, verifies, signs and publishes the server list every hour (runs queue, never overlap).
 # Logs and the report contain counts only: never hosts, addresses, ids or links.
 name: servers
 
 on:
   schedule:
-    - cron: "17 */3 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,12 +17,12 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 55
     env:
       APP_REPO: shibabala8-cmyk/raxvon-vpn
       XRAY_VERSION: v26.11.9
       XRAY_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
-      STAGE_B_MINUTES: "40"
+      STAGE_B_MINUTES: "30"
     steps:
       - name: Check out list repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
