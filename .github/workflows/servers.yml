@@ -5,6 +5,8 @@ name: servers
 on:
   schedule:
     - cron: "17 * * * *"
+    # GitHub runs schedules best-effort and drops many; a second slot makes hourly refresh likelier.
+    - cron: "47 * * * *"
   workflow_dispatch:
 
 permissions:
