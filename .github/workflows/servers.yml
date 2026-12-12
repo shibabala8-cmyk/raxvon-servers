@@ -131,12 +131,23 @@ jobs:
           bases="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main
           https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main
           https://${owner}.github.io/${repo}"
+          # Fetch the exact URLs the app requests (no cache-buster query), so a CDN copy that
+          # pairs an old list with the new signature is caught. jsDelivr caches each file
+          # separately and can refetch from GitHub before the push is visible, so purge again
+          # whenever it is behind.
           for i in $(seq 1 20); do
             bad=0
             for b in $bases; do
-              j=$(curl -fsSL "$b/servers.json?t=$i" | sha256sum | cut -d' ' -f1)
-              s=$(curl -fsSL "$b/servers.json.sig?t=$i" | sha256sum | cut -d' ' -f1)
-              if [ "$j" != "$want_json" ] || [ "$s" != "$want_sig" ]; then bad=$((bad + 1)); fi
+              j=$(curl -fsSL "$b/servers.json" | sha256sum | cut -d' ' -f1)
+              s=$(curl -fsSL "$b/servers.json.sig" | sha256sum | cut -d' ' -f1)
+              if [ "$j" != "$want_json" ] || [ "$s" != "$want_sig" ]; then
+                bad=$((bad + 1))
+                case "$b" in *cdn.jsdelivr.net*)
+                  for f in servers.json servers.json.sig; do
+                    curl -fsS -o /dev/null "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f"
+                  done ;;
+                esac
+              fi
             done
             if [ "$bad" -eq 0 ]; then echo "all 3 mirrors match"; exit 0; fi
             echo "try $i: $bad mirror(s) not updated yet"
