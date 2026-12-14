@@ -51,7 +51,17 @@ jobs:
 
       - name: Test and build the aggregator
         working-directory: app
-        run: ./gradlew :tools:aggregator:test :tools:aggregator:installDist --console=plain -q
+        # Up to 3 tries so a brief repository outage does not skip a publish (2026-12-14: plugin
+        # resolution of kotlin.plugin.compose 2.2.10 failed once). A real test failure fails all 3.
+        run: |
+          for i in 1 2 3; do
+            ./gradlew :tools:aggregator:test :tools:aggregator:installDist --console=plain -q && exit 0
+            [ "$i" = 3 ] && break
+            echo "::warning::build attempt $i failed; retrying in 60 s"
+            sleep 60
+          done
+          echo "::error::aggregator build failed 3 times"
+          exit 1
 
       - name: Download pinned Xray and check SHA-256
         run: |
