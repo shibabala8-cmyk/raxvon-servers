@@ -145,9 +145,12 @@ jobs:
 
       - name: Purge jsDelivr
         run: |
-          set -euo pipefail
+          # One refresh request per file. jsDelivr throttles repeated purges of the same path,
+          # so the check below never purges again. A failed purge is only a warning: the app
+          # tries raw GitHub before jsDelivr.
           for f in servers.json servers.json.sig; do
-            curl -fsS --retry 3 -o /dev/null "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f"
+            curl -fsS --retry 3 -o /dev/null "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f" \
+              || echo "::warning::jsDelivr refresh request for $f failed"
           done
 
       - name: Mirrors serve identical bytes
@@ -156,30 +159,34 @@ jobs:
           owner="${GITHUB_REPOSITORY%%/*}"; repo="${GITHUB_REPOSITORY#*/}"
           want_json=$(sha256sum list/servers.json | cut -d' ' -f1)
           want_sig=$(sha256sum list/servers.json.sig | cut -d' ' -f1)
-          bases="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main
-          https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main
+          # Fetch the exact URLs the app requests (no cache-buster query), so a copy that pairs
+          # an old list with the new signature is caught.
+          same() {
+            j=$(curl -fsSL "$1/servers.json" | sha256sum | cut -d' ' -f1)
+            s=$(curl -fsSL "$1/servers.json.sig" | sha256sum | cut -d' ' -f1)
+            [ "$j" = "$want_json" ] && [ "$s" = "$want_sig" ]
+          }
+          # Raw GitHub and GitHub Pages are what phones try first: they must match, or the run fails.
+          required="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main
           https://${owner}.github.io/${repo}"
-          # Fetch the exact URLs the app requests (no cache-buster query), so a CDN copy that
-          # pairs an old list with the new signature is caught. jsDelivr caches each file
-          # separately and can refetch from GitHub before the push is visible, so purge again
-          # whenever it is behind.
+          ok=0
           for i in $(seq 1 20); do
             bad=0
-            for b in $bases; do
-              j=$(curl -fsSL "$b/servers.json" | sha256sum | cut -d' ' -f1)
-              s=$(curl -fsSL "$b/servers.json.sig" | sha256sum | cut -d' ' -f1)
-              if [ "$j" != "$want_json" ] || [ "$s" != "$want_sig" ]; then
-                bad=$((bad + 1))
-                case "$b" in *cdn.jsdelivr.net*)
-                  for f in servers.json servers.json.sig; do
-                    curl -fsS -o /dev/null "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f"
-                  done ;;
-                esac
-              fi
-            done
-            if [ "$bad" -eq 0 ]; then echo "all 3 mirrors match"; exit 0; fi
-            echo "try $i: $bad mirror(s) not updated yet"
+            for b in $required; do same "$b" || bad=$((bad + 1)); done
+            if [ "$bad" -eq 0 ]; then echo "raw GitHub and GitHub Pages match"; ok=1; break; fi
+            echo "try $i: $bad of 2 required mirror(s) not updated yet"
             sleep 30
           done
-          echo "::error::mirrors still differ after 10 minutes"
-          exit 1
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::raw GitHub or GitHub Pages still differ after 10 minutes"
+            exit 1
+          fi
+          # jsDelivr is a later fallback: check a few times with longer waits, no further purges,
+          # and only warn if it is still behind (it catches up on its own).
+          cdn="https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main"
+          for i in 1 2 3 4; do
+            if same "$cdn"; then echo "jsDelivr matches"; exit 0; fi
+            [ "$i" -lt 4 ] && { echo "jsDelivr check $i: not updated yet"; sleep 90; }
+          done
+          echo "::warning::jsDelivr still serves the previous list after ~5 minutes. Phones try raw GitHub and GitHub Pages first; jsDelivr catches up on its own."
+          exit 0
