@@ -1,0 +1,42 @@
+# Standby publisher on GitLab CI (optional). Keeps the signed list fresh if GitHub Actions stops.
+#
+# It runs only from a pipeline schedule or the "Run pipeline" button, never on push (the GitHub
+# publisher pushes here every hour). Each run first checks the published copies: if any copy with
+# a valid signature is younger than FRESH_HOURS, GitHub is still publishing and the run stops
+# after about a minute. Otherwise it builds, signs and publishes exactly like
+# .github/workflows/servers.yml. Setup: docs/MIRROR-FAILOVER.md in the app repo.
+#
+# CI/CD variables (Settings > CI/CD > Variables; mark secrets Masked and Protected):
+#   LIST_SIGNING_KEY_B64  required  base64 of the private signing key PEM (one line)
+#   GITLAB_TOKEN          required  project access token, role Maintainer, scope write_repository
+#   APP_REPO_TOKEN        required  read-only token for the app source repo
+#   APP_REPO_URL          optional  app source repo clone URL (default below: the GitHub repo)
+#   APP_REPO_USER         optional  login for APP_REPO_TOKEN (x-access-token for GitHub,
+#                                   oauth2 for a GitLab copy)
+#   APP_REPO_FALLBACK_URL, APP_REPO_FALLBACK_TOKEN, APP_REPO_FALLBACK_USER (default oauth2)
+#                         optional  second copy of the app source (e.g. a private GitLab repo),
+#                                   used when the first cannot be cloned
+#   CODEBERG_TOKEN        optional  also update the Codeberg copy
+#   GH_PUSH_TOKEN         optional  also update the GitHub copy (fine-grained, Contents: write)
+#   FORCE_PUBLISH=1       optional  set on a manual run to publish even when the list is fresh
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+publish:
+  image: eclipse-temurin:21-jdk
+  timeout: 55m
+  resource_group: servers # never two runs at once
+  variables:
+    GIT_DEPTH: "1"
+    APP_REPO_URL: https://github.com/shibabala8-cmyk/raxvon-vpn.git
+    APP_REPO_USER: x-access-token
+    XRAY_VERSION: v26.11.9
+    XRAY_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+    # GitLab's free plan has limited CI minutes, so the standby uses a shorter check budget.
+    STAGE_B_MINUTES: "20"
+    FRESH_HOURS: "6"
+  script:
+    - bash ci/gitlab-publish.sh

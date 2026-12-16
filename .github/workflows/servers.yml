@@ -129,6 +129,20 @@ jobs:
           git commit -q -m "servers: serial $(jq -r '.serial' servers.json)"
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
 
+      # Backup homes for the app when GitHub is unreachable (docs/MIRROR-FAILOVER.md in the app
+      # repo). Runs only after GitHub has the new list. A failing mirror logs a warning and never
+      # fails the run; the script pushes only a strictly newer serial.
+      - name: Copy the list to GitLab and Codeberg
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+        run: |
+          owner="${GITHUB_REPOSITORY%%/*}"; repo="${GITHUB_REPOSITORY#*/}"
+          bash list/ci/publish-mirror.sh GitLab "https://gitlab.com/${owner}/${repo}.git" oauth2 GITLAB_TOKEN list
+          bash list/ci/publish-mirror.sh Codeberg "https://codeberg.org/${owner}/${repo}.git" "$owner" CODEBERG_TOKEN list
+
       - name: Purge jsDelivr
         run: |
           set -euo pipefail
